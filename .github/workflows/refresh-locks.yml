@@ -1,0 +1,64 @@
+name: Refresh image locks
+
+# The images install every Python package from hash-locked files that
+# scripts/lock_sdk_dependencies.py resolves together. Dependabot cannot update them
+# (it would bump one package in one file and break the joint resolution), so this
+# job regenerates them weekly with the documented command and opens a pull request
+# when anything moved. That pull request runs the full CI, image builds included.
+# On a pull request that changes this job or its scripts, it runs the same steps
+# without opening anything, so the job is proven before it lands.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/refresh-locks.yml
+      - scripts/lock_sdk_dependencies.py
+      - scripts/refresh_locks.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-locks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install uv
+        run: pip install "uv==0.13.7"
+      - name: Regenerate the lock files
+        run: python scripts/lock_sdk_dependencies.py
+      - id: diff
+        name: Describe the changes
+        run: python scripts/refresh_locks.py describe "$RUNNER_TEMP/lock-refresh-body.md"
+      - name: Show the pull request body
+        run: cat "$RUNNER_TEMP/lock-refresh-body.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Open or update the pull request
+        # Only from the default branch: the job's branch is built from this checkout,
+        # and a manual run from another branch would carry its commits along.
+        if: >-
+          github.event_name != 'pull_request' && steps.diff.outputs.changed == 'true' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          # A dedicated fine-grained token (contents and pull-requests write on this
+          # repository only). A pull request opened with GITHUB_TOKEN would not run
+          # CI, so there is deliberately no fallback to it or to any other secret.
+          GH_TOKEN: ${{ secrets.LOCK_REFRESH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            notice="LOCK_REFRESH_TOKEN is not set; lock changes detected but no PR opened"
+            echo "::notice::$notice"
+            printf '\n> %s\n' "$notice" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python scripts/refresh_locks.py open-pr "$RUNNER_TEMP/lock-refresh-body.md"

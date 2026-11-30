@@ -69,7 +69,8 @@ reachable only through the editor's own authenticated port proxy (`/proxy/8890`)
 
 - `Dockerfile`: Python 3.11 with JupyterLab 4, Jupyter AI, pinned MLflow and
   scikit-learn, s3fs, Node.js and the Codex and Claude Code CLIs. It installs the
-  SDK and copies `agents`, `features`, `realtime` and `pipelines` into
+  SDK's release wheel by SHA-256 (`SDK_VERSION`, `SDK_WHEEL_SHA256`, the same as the
+  IDE image) and copies `agents`, `features`, `realtime` and `pipelines` into
   `/opt/platform/python` (on `PYTHONPATH`). The SDK's dependencies, with its
   `agents` and `huggingface` extras, come from `jupyter/sdk-requirements.txt`, which
   pins each with its SHA-256 and is installed with `--require-hashes`. A release
@@ -77,12 +78,16 @@ reachable only through the editor's own authenticated port proxy (`/proxy/8890`)
   installed package. The image's own packages (JupyterLab, MLflow, Prefect, Jupyter
   AI and their dependencies) come from `jupyter/image-requirements.txt`, hash-locked
   in the same way and resolved together with the SDK, so a build never picks a
-  version at build time or reuses an older cached install. The SDK source itself is
-  not hash-checked: `platform_sources.py` downloads its tag archive, which has no
-  published digest, and pip installs it with `--no-deps`.
-- `platform_sources.py`: fetches those sources, either as tagged GitHub release
-  archives (`release`) or from BuildKit named contexts (`local`). It refuses
-  non-tag versions, unsafe archive members and a mix of the two modes.
+  version at build time or reuses an older cached install. The SDK wheel and its
+  lock go into one `pip install --require-hashes`, so a release build fails if the
+  wheel's digest differs or the lock misses a dependency, and `pip check` fails it
+  if a locked version breaks another installed package.
+- `platform_sources.py`: fetches agent-runtime and pipeline-runner as tagged GitHub
+  source archives (`release`), each checked against its pinned SHA-256
+  (`AGENT_RUNTIME_ARCHIVE_SHA256`, `PIPELINE_RUNNER_ARCHIVE_SHA256`), or takes all
+  three sources, the SDK included, from BuildKit named contexts (`local`). It refuses
+  non-tag versions, a missing or mismatched digest, unsafe archive members and a mix
+  of the two modes.
 - `entrypoint.sh`: keeps Jupyter settings, user-installed Python and npm tools
   under `/workspace/.kionga/jupyter` so they persist, mounts this workspace's
   prefix (`S3_MOUNT_PREFIX`, as `bucket:/<prefix>`, never a whole bucket) of each
@@ -119,7 +124,10 @@ reachable only through the editor's own authenticated port proxy (`/proxy/8890`)
 `test_workspace_cli.py` checks the catalog, generates every template and runs each
 generated project's tests. `test_workspace_directories.py` covers the sidecar's
 validation and forwarding. `test_platform_sources.py` covers release and local
-source bundling.
+source bundling. `test_image_pins.py` parses every Dockerfile and fails on a base
+image without a digest or a `pip install` outside a hash-locked file.
+`test_dependency_updates.py` checks that Dependabot or the lock refresh workflow
+covers every Dockerfile and requirements file.
 
 ## Invariants
 
@@ -153,3 +161,7 @@ source bundling.
   the pipeline runner. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Security gates.** CI runs ruff, pytest, pip-audit, bandit and gitleaks through
   the shared Python workflow.
+- **Pinned image inputs.** Base images are pinned by digest, every Python package is
+  installed from a hash-locked file or a wheel by digest, and the bundled source
+  archives are checked by digest. Dependabot moves the base images; the weekly lock
+  refresh workflow moves the locks.
