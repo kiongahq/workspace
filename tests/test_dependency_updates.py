@@ -95,7 +95,9 @@ def test_the_refresh_opens_a_pull_request_only_on_a_change_and_never_from_a_pr()
     opener = [step for step in steps() if "scripts/refresh_locks.py open-pr" in step.get("run", "")]
     assert len(opener) == 1
     step = opener[0]
-    assert step["if"] == "github.event_name != 'pull_request' && steps.diff.outputs.changed == 'true'"
+    assert step["if"] == ("github.event_name != 'pull_request' && steps.diff.outputs.changed == 'true' && "
+                          "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"), (
+        "the pull request is built from the checkout, so only a default-branch run may open it")
     # GITHUB_TOKEN pull requests do not trigger CI, so the lock change would land untested.
     assert step["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_PLEASE_TOKEN }}"
     assert 'if [ -z "$GH_TOKEN" ]' in step["run"], "a missing token must fail loudly"
