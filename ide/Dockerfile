@@ -1,6 +1,6 @@
 # Base images are pinned by digest (the tag stays for people and Dependabot, which
 # moves both together); tests/test_image_pins.py fails on a base without one.
-FROM codercom/code-server:4.99.4@sha256:316b7f60051b44b81fdf8972293735c2b0fda9a2b1e88fb6b77195df0c9b9b78
+FROM codercom/code-server:4.146.0@sha256:fc708b18f6c613b5a9d00f1d1801e58376d3df9c5b5de77f5c02d67b711f99c9
 
 USER root
 ARG TARGETARCH
