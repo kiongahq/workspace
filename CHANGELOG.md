@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/kiongahq/workspace/compare/v0.1.2...v0.1.3) (2026-11-30)
+
+
+### Build and dependencies
+
+* pin every image input by digest and keep the locks current ([#65](https://github.com/kiongahq/workspace/issues/65)) ([1946ea5](https://github.com/kiongahq/workspace/commit/1946ea58dbd548b4c111a35d0b2f1c577533b912))
+
 ## [0.1.2](https://github.com/kiongahq/workspace/compare/v0.1.1...v0.1.2) (2026-11-25)
 
 
