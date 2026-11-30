@@ -16,8 +16,8 @@ the Dockerfiles install with `pip install --require-hashes`:
                                   (JupyterLab, MLflow, Prefect, Jupyter AI and their
                                   closures, the SDK's closure included)
 
-The SDK itself is left out of both: the IDE image installs its release wheel by
-digest and the Jupyter image installs the tagged source.
+The SDK itself is left out of all three: both images install its release wheel by
+digest (SDK_WHEEL_SHA256), and the locks are resolved against that same wheel.
 
 The locks are universal (`uv pip compile --universal`): one file carries the hashes
 for linux/amd64 and linux/arm64, so the same lock serves CI and a build on an Arm
@@ -48,7 +48,6 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON_VERSION = "3.11"  # python:3.11-slim (Jupyter) and Debian bookworm (IDE)
 COMMAND = "python scripts/lock_sdk_dependencies.py"
 WHEEL = "https://github.com/kiongahq/sdk-python/releases/download/v{v}/kionga-{v}-py3-none-any.whl"
-ARCHIVE = "https://github.com/kiongahq/sdk-python/archive/refs/tags/v{v}.tar.gz"
 JUPYTER_EXTRAS = "agents,huggingface"
 IDE_LOCK = ROOT / "ide" / "sdk-requirements.txt"
 JUPYTER_LOCK = ROOT / "jupyter" / "sdk-requirements.txt"
@@ -136,7 +135,7 @@ def main() -> int:
         lock(work, "kionga @ " + WHEEL.format(v=version), IDE_LOCK,
              header(version, "core package", "ide/Dockerfile"))
 
-        sdk = f"kionga[{JUPYTER_EXTRAS}] @ " + ARCHIVE.format(v=version)
+        sdk = f"kionga[{JUPYTER_EXTRAS}] @ " + WHEEL.format(v=version)
         packages = image_packages(jupyter)
         if not packages:
             raise SystemExit("found no pip packages in jupyter/Dockerfile")

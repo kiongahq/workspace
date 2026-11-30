@@ -53,9 +53,11 @@ here. Expect this suite to take longer than the others.
 
 The Jupyter image bundles code from three other repositories: the SDK, the
 `agents`, `features` and `realtime` packages of agent-runtime, and the `pipelines`
-package of pipeline-runner. By default it downloads their tagged releases; the
-versions are build arguments in `jupyter/Dockerfile` (`SDK_VERSION`,
-`AGENT_RUNTIME_VERSION`, `PIPELINE_RUNNER_VERSION`).
+package of pipeline-runner. By default it installs their pinned releases, each
+checked against a digest: the SDK's release wheel by `SDK_WHEEL_SHA256`, and the
+agent-runtime and pipeline-runner tag archives by `AGENT_RUNTIME_ARCHIVE_SHA256` and
+`PIPELINE_RUNNER_ARCHIVE_SHA256`. The versions and digests are build arguments in
+`jupyter/Dockerfile`. Every base image is pinned as `name:tag@sha256:<digest>`.
 
 ```bash
 # Tagged releases, as CI builds it
@@ -83,7 +85,15 @@ MLflow and scikit-learn in `jupyter/Dockerfile` match the model server image
 (`deploy/mlflow/Dockerfile`) and `pipeline-runner/requirements.txt`, so a model
 trained in a notebook loads where it is served. Change all three together. When
 the SDK, agent-runtime or pipeline-runner publish a release you need, bump the
-matching build argument and the SDK pin in `requirements-dev.txt`.
+matching build argument and the SDK pin in `requirements-dev.txt`. For agent-runtime
+or pipeline-runner, also set the archive's digest:
+
+```bash
+curl -fsSL https://github.com/kiongahq/agent-runtime/archive/refs/tags/v0.2.0.tar.gz | sha256sum
+```
+
+`tests/test_platform_sources.py` checks every fetched archive has its digest
+argument, and the build refuses an archive whose SHA-256 differs.
 
 ## Bump the SDK
 
@@ -94,8 +104,8 @@ with `pip install --require-hashes`. To move to a new SDK release:
 
 1. Set `SDK_VERSION` in `jupyter/Dockerfile` and `ide/Dockerfile`, and the tag in
    `requirements-dev.txt`.
-2. Set `SDK_WHEEL_SHA256` in `ide/Dockerfile` to the wheel's digest from the
-   release's `SHA256SUMS`.
+2. Set `SDK_WHEEL_SHA256` in `ide/Dockerfile` and `jupyter/Dockerfile` to the
+   wheel's digest from the release's `SHA256SUMS`.
 3. Regenerate the lock files:
 
    ```bash
@@ -109,9 +119,9 @@ dependencies, and after changing a package that `jupyter/Dockerfile` names in it
 `pip install --no-index --no-deps` list: the image lock and the Jupyter SDK lock
 are resolved together with those packages, so neither pins a version one of them
 refuses, and the image installs exactly the versions the SDK lock was checked
-against. The SDK source is the one thing outside the locks: the Jupyter image
-installs the release's tag archive, which has no published digest, with
-`--no-deps`. The lock files carry hashes for
+against. Both images install the SDK's release wheel by its digest in the same
+`pip install --require-hashes` as the lock, so pip refuses a swapped wheel and any
+dependency the lock misses. The lock files carry hashes for
 linux/amd64 and linux/arm64, so one file serves CI and an Arm laptop. Never edit
 them by hand, and never drop `--require-hashes` to get a build through: a missing
 hash means the lock is stale.
@@ -121,6 +131,24 @@ installs the lock first and then installs the SDK checkout normally. The checkou
 is unhashed source already, and it may need a dependency that the pinned release
 does not have, which pip then resolves without a hash. Release builds, the ones CI
 publishes, install nothing for the SDK outside the lock.
+
+## Dependency updates
+
+- Dependabot updates the workflow actions, `requirements-dev.txt` and the base
+  image of every Dockerfile (tag and digest together). It does not bump Python to a
+  new minor release: the locks are resolved for Python 3.11.
+- The three lock files are regenerated weekly by
+  `.github/workflows/refresh-locks.yml`, which runs
+  `python scripts/lock_sdk_dependencies.py` and opens one pull request,
+  `build(deps): refresh the image lock files`, listing each version that moved
+  (`scripts/refresh_locks.py`). The locks are resolved together, so Dependabot is
+  not pointed at them: it would bump one package in one file. The workflow uses
+  `RELEASE_PLEASE_TOKEN`, because a pull request opened with `GITHUB_TOKEN` does
+  not run CI. Run it by hand from the Actions tab.
+- `tests/test_image_pins.py` parses every Dockerfile and fails on a base image
+  without a digest and on any `pip install` that is neither `--require-hashes` from
+  a hash-locked file nor `--no-index`. `tests/test_dependency_updates.py` fails if a
+  Dockerfile or requirements file has nothing that updates it.
 
 ## Commit messages
 

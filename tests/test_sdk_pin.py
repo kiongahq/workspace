@@ -71,10 +71,11 @@ def test_the_installed_sdk_provides_kionga_cli():
     assert importlib.util.find_spec("kionga.cli") is not None
 
 
-def test_the_ide_digest_is_the_one_the_sdk_release_published():
+@pytest.mark.parametrize("image", ["ide", "jupyter"])
+def test_the_wheel_digest_is_the_one_the_sdk_release_published(image):
     """The release's SHA256SUMS names the wheel's digest. Skipped when GitHub can't be
     reached, so the gate never depends on the network; CI reaches it."""
-    text = ide_dockerfile()
+    text = (ROOT / image / "Dockerfile").read_text()
     version = re.search(r"^ARG SDK_VERSION=(v[0-9.]+)$", text, re.M).group(1)
     digest = re.search(r"^ARG SDK_WHEEL_SHA256=([0-9a-f]{64})$", text, re.M).group(1)
     url = f"https://github.com/kiongahq/sdk-python/releases/download/{version}/SHA256SUMS"
@@ -173,22 +174,46 @@ def test_the_ide_image_installs_the_sdk_and_its_dependencies_in_hash_checking_mo
         "with --require-hashes and no --no-deps, pip fails on any SDK dependency the lock misses")
 
 
+JUPYTER_WHEEL = ('"kionga[agents,huggingface] @ https://github.com/kiongahq/sdk-python/releases/download/'
+                 '${SDK_VERSION}/kionga-${SDK_VERSION#v}-py3-none-any.whl#sha256=${SDK_WHEEL_SHA256}"')
+
+
 def test_the_jupyter_image_installs_the_sdk_dependencies_in_hash_checking_mode():
     text = (ROOT / "jupyter" / "Dockerfile").read_text()
     assert "COPY jupyter/sdk-requirements.txt /tmp/sdk-requirements.txt" in instructions(text)
     installs = pip_installs(text)
-    lock = [i for i, command in enumerate(installs) if "-r /tmp/sdk-requirements.txt" in command]
+    lock = [i for i, command in enumerate(installs)
+            if "-r /tmp/sdk-requirements.txt" in command and "kionga" not in command]
     assert len(lock) == 1 and "--require-hashes" in installs[lock[0]].split()
-    sdk = [i for i, command in enumerate(installs) if '"/opt/src/sdk[agents,huggingface]"' in command]
-    assert sdk and min(sdk) > lock[0], "the locked dependencies must be installed before the SDK source"
-    release = [installs[i] for i in sdk if "--no-deps" in installs[i].split()]
-    assert len(release) == 1, "the release build must install the SDK source with --no-deps"
-    # The closure check: with no index pip can only use what the lock installed.
-    assert any(command.split()[:4] == ["pip", "install", "--no-index", '"kionga[agents,huggingface]"']
-               for command in installs), "the release build must prove the lock covers the SDK"
     run = next(line for line in instructions(text) if "-r /tmp/sdk-requirements.txt" in line)
-    assert re.search(r'if \[ "\$PLATFORM_SOURCE" = release \]; then\s+pip install --no-cache-dir --no-deps', run)
     assert re.search(r"&&\s+pip check;", run), "the release build must fail on a broken dependency set"
+
+
+def test_the_jupyter_image_installs_the_sdk_release_wheel_by_digest():
+    """The release build installs the wheel the SDK's release workflow published, by
+    SHA-256, together with the lock and without --no-deps: --require-hashes then
+    refuses the wheel if its digest differs and fails on any dependency the lock
+    misses. Before this the image installed the tag archive, which has no published
+    digest, with --no-deps."""
+    text = (ROOT / "jupyter" / "Dockerfile").read_text()
+    run = next(line for line in instructions(text) if "-r /tmp/sdk-requirements.txt" in line)
+    release = re.search(r'if \[ "\$PLATFORM_SOURCE" = release \]; then\s+(pip install [^;]*?)\s+&&\s+pip check;',
+                        run)
+    assert release, "the release branch must be one pip install followed by pip check"
+    words = release.group(1).split()
+    assert words[:6] == ["pip", "install", "--no-cache-dir", "--require-hashes", "-r",
+                         "/tmp/sdk-requirements.txt"], words
+    assert " ".join(words[6:]) == JUPYTER_WHEEL, "the SDK must be the release wheel pinned by SDK_WHEEL_SHA256"
+    assert "--no-deps" not in words and "/opt/src/sdk" not in release.group(1)
+    assert re.search(r"^ARG SDK_WHEEL_SHA256=([0-9a-f]{64})$", text, re.M)
+
+
+def test_both_images_pin_the_same_sdk_wheel_digest():
+    digests = {image: re.search(r"^ARG SDK_WHEEL_SHA256=([0-9a-f]{64})$",
+                                (ROOT / image / "Dockerfile").read_text(), re.M)
+               for image in ("ide", "jupyter")}
+    assert all(digests.values()), "both Dockerfiles must declare ARG SDK_WHEEL_SHA256"
+    assert digests["ide"].group(1) == digests["jupyter"].group(1)
 
 
 def lock_script():
@@ -327,24 +352,25 @@ def pip_command(command: str) -> list[str]:
     return words[words.index("pip"):]
 
 
-# The two installs of the SDK source the build fetched (platform_sources.py), the
-# only pip installs allowed without --require-hashes or --no-index. The release one
-# has --no-deps, so it can add nothing but the SDK; the local one installs the
-# sibling checkout and may resolve a dependency the pinned release lacks.
+# The one pip install allowed without --require-hashes or --no-index: a local build
+# (PLATFORM_SOURCE=local) installs the sibling SDK checkout, which may need a
+# dependency the pinned release lacks. A release build installs nothing unhashed.
 SDK_SOURCE_INSTALLS = [
-    ["pip", "install", "--no-cache-dir", "--no-deps", '"/opt/src/sdk[agents,huggingface]"'],
     ["pip", "install", "--no-cache-dir", '"/opt/src/sdk[agents,huggingface]"'],
 ]
 
 
 def test_the_jupyter_image_downloads_nothing_unhashed_in_a_release_build():
     """Every pip install either checks hashes or cannot reach an index. --no-deps
-    alone is not enough: it still downloads the named package. Only the SDK source
-    installs are exempt, by their exact words."""
+    alone is not enough: it still downloads the named package. Only the local SDK
+    checkout install is exempt, by its exact words, and only in the local branch."""
     for command in pip_installs(jupyter_dockerfile()):
         words = pip_command(command)
         assert "--require-hashes" in words or "--no-index" in words or words in SDK_SOURCE_INSTALLS, (
             f"unlocked install in jupyter/Dockerfile: {command}")
+    run = next(line for line in instructions(jupyter_dockerfile()) if "/opt/src/sdk[" in line)
+    assert re.search(r'else\s+pip install --no-cache-dir "/opt/src/sdk\[agents,huggingface\]";\s+fi', run)
+    assert run.count("/opt/src/sdk[") == 1, "the SDK checkout may be installed only by a local build"
 
 
 def test_the_image_installs_its_packages_from_the_lock_before_anything_else():

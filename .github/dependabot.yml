@@ -1,4 +1,14 @@
 version: 2
+# What keeps each pinned input current (tests/test_dependency_updates.py checks
+# that every Dockerfile and requirements file is covered):
+# - workflow actions and requirements-dev.txt: Dependabot, below;
+# - base images of every Dockerfile (name:tag@sha256:digest): Dependabot docker,
+#   which moves the digest when the tag is republished and proposes newer tags;
+# - the hash-locked files ide/sdk-requirements.txt, jupyter/sdk-requirements.txt and
+#   jupyter/image-requirements.txt: .github/workflows/refresh-locks.yml, weekly.
+#   They are resolved together by scripts/lock_sdk_dependencies.py, so Dependabot
+#   must not update them one package at a time; it is not pointed at ide/ or jupyter/
+#   for pip.
 updates:
   - package-ecosystem: github-actions
     directory: "/"
@@ -10,3 +20,16 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  - package-ecosystem: docker
+    directories:
+      - "/ide"
+      - "/jupyter"
+      - "/langflow"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # The locks are resolved for Python 3.11 (scripts/lock_sdk_dependencies.py);
+      # a newer Python base needs new locks, so it is a deliberate change.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

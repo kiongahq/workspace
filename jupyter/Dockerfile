@@ -15,16 +15,16 @@ FROM scratch AS sdk
 FROM scratch AS agent-runtime
 FROM scratch AS pipeline-runner
 
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git curl fuse3 s3fs \
  && printf 'user_allow_other\n' >> /etc/fuse.conf \
  && rm -rf /var/lib/apt/lists/*
 
-# Every Python package of the image except the SDK source (fetched below) comes
-# from jupyter/image-requirements.txt,
-# hash-locked and resolved together with the pinned SDK release by
+# Every Python package of the image except the SDK and its dependencies (installed
+# below from the release wheel and jupyter/sdk-requirements.txt, both by digest)
+# comes from jupyter/image-requirements.txt, hash-locked and resolved together with the pinned SDK release by
 # `python scripts/lock_sdk_dependencies.py`. The list below names what the image
 # needs; the --no-index install can only use what the lock installed, so it fails
 # the build if the lock no longer satisfies one of them. Copying the lock makes it
@@ -63,31 +63,43 @@ RUN apt-get update \
 # pipelines, agents) so notebooks and the terminal can drive the whole stack.
 # PLATFORM_SOURCE is explicit so it is part of the layer cache key: a release
 # build never reuses a layer built from local checkouts.
-# The SDK's dependencies (its agents and huggingface extras included) come from
-# jupyter/sdk-requirements.txt, which pins each one with its SHA-256; --require-hashes
-# makes pip refuse anything without a matching hash. A release build then installs
-# the SDK source with --no-deps, and the --no-index install after it fails the build
-# if the lock no longer covers everything the SDK asks for (it can only use what is
-# already installed). `pip check` fails the build if a locked version breaks a package
-# installed above. A local build installs the sibling checkout normally, so a
+# Every artifact a release build fetches is checked against a digest pinned here:
+# - The SDK is the wheel the SDK's release workflow built and attached to the GitHub
+#   release, installed by SHA-256 like the IDE image (same SDK_VERSION and
+#   SDK_WHEEL_SHA256; the digest is in the release's SHA256SUMS). Its dependencies,
+#   the agents and huggingface extras included, come from jupyter/sdk-requirements.txt,
+#   which pins each one with its SHA-256. The wheel and the lock go into one
+#   `pip install --require-hashes` without --no-deps, so a dependency the lock misses
+#   fails the build instead of being resolved. `pip check` fails the build if a locked
+#   version breaks a package installed above.
+# - agent-runtime and pipeline-runner publish no package, only their tag archives.
+#   platform_sources.py refuses an archive whose SHA-256 differs from the
+#   *_ARCHIVE_SHA256 pinned below, so a moved tag fails the build. After changing a
+#   version, set its digest: `curl -fsSL <archive URL> | sha256sum`.
+# A local build installs the lock, then the sibling SDK checkout normally, so a
 # dependency the checkout has added since the pinned release still resolves.
 # After changing SDK_VERSION run `python scripts/lock_sdk_dependencies.py`.
 ARG PLATFORM_SOURCE=release
 ARG SDK_VERSION=v0.3.3
+ARG SDK_WHEEL_SHA256=7b2db8885ac1fbc0a3554d6a2c168e566be820235b0e9d12a179d51e6ad314e2
 ARG AGENT_RUNTIME_VERSION=v0.2.0
+ARG AGENT_RUNTIME_ARCHIVE_SHA256=1bd13163d11c1f82d6884d1eecc01fcebc9ebe387a39e22ae14ee814e06d65b7
 ARG PIPELINE_RUNNER_VERSION=v0.2.0
+ARG PIPELINE_RUNNER_ARCHIVE_SHA256=ad5ba26e04fdc2e39e4ea00c36582c7d8ecc4ecfd5ddae283f79c3e470831e45
 COPY --from=sdk / /opt/src/sdk/
 COPY --from=agent-runtime / /opt/src/agent-runtime/
 COPY --from=pipeline-runner / /opt/src/pipeline-runner/
 COPY jupyter/platform_sources.py /usr/local/lib/kionga_platform_sources.py
 COPY jupyter/sdk-requirements.txt /tmp/sdk-requirements.txt
-RUN SDK_VERSION="$SDK_VERSION" AGENT_RUNTIME_VERSION="$AGENT_RUNTIME_VERSION" \
+RUN AGENT_RUNTIME_VERSION="$AGENT_RUNTIME_VERSION" \
+    AGENT_RUNTIME_ARCHIVE_SHA256="$AGENT_RUNTIME_ARCHIVE_SHA256" \
     PIPELINE_RUNNER_VERSION="$PIPELINE_RUNNER_VERSION" \
+    PIPELINE_RUNNER_ARCHIVE_SHA256="$PIPELINE_RUNNER_ARCHIVE_SHA256" \
     python /usr/local/lib/kionga_platform_sources.py "$PLATFORM_SOURCE" /opt/src \
  && pip install --no-cache-dir --require-hashes -r /tmp/sdk-requirements.txt \
  && if [ "$PLATFORM_SOURCE" = release ]; then \
-      pip install --no-cache-dir --no-deps "/opt/src/sdk[agents,huggingface]" \
-      && pip install --no-index "kionga[agents,huggingface]" \
+      pip install --no-cache-dir --require-hashes -r /tmp/sdk-requirements.txt \
+        "kionga[agents,huggingface] @ https://github.com/kiongahq/sdk-python/releases/download/${SDK_VERSION}/kionga-${SDK_VERSION#v}-py3-none-any.whl#sha256=${SDK_WHEEL_SHA256}" \
       && pip check; \
     else \
       pip install --no-cache-dir "/opt/src/sdk[agents,huggingface]"; \
