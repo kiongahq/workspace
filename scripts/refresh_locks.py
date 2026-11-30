@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""Describe what `python scripts/lock_sdk_dependencies.py` changed, for the lock
-refresh workflow (.github/workflows/refresh-locks.yml).
+"""Describe what `python scripts/lock_sdk_dependencies.py` changed and open the pull
+request, for the lock refresh workflow (.github/workflows/refresh-locks.yml).
 
-    python scripts/refresh_locks.py <body-file>
+    python scripts/refresh_locks.py describe <body-file>
+    python scripts/refresh_locks.py open-pr <body-file>
 
-Run it after the lock script. It reads `git diff` of the three lock files, writes a
-pull request body listing each package whose version moved to <body-file>, and
-appends `changed=true` or `changed=false` to $GITHUB_OUTPUT when that is set. It
+`describe` runs after the lock script. It reads `git diff` of the three lock files,
+writes a pull request body listing each package whose version moved to <body-file>,
+and appends `changed=true` or `changed=false` to $GITHUB_OUTPUT when that is set. It
 changes nothing in the repository.
+
+`open-pr` commits the three lock files, and nothing else, to the branch
+chore/refresh-image-locks, pushes it and opens a pull request against the default
+branch, or updates the body of the one already open. The branch belongs to this job:
+each run rebuilds it from the checked-out default branch and replaces it on the
+remote. git and gh authenticate with GH_TOKEN (`gh auth setup-git`). It uses only git
+and the gh CLI, both on the GitHub runner, because the organisation's action
+allowlist has no pull-request action.
 
 Dependabot does not update these files: they are resolved together (the Jupyter SDK
 lock is constrained by the image lock) from inputs the lock script builds, and
@@ -24,6 +33,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+BRANCH = "chore/refresh-image-locks"
+TITLE = "build(deps): refresh the image lock files"
+# The identity GitHub shows for commits made by Actions.
+BOT = ("github-actions[bot]", "41898699+github-actions[bot]@users.noreply.github.com")
 REQUIREMENT = re.compile(r"^([-+])([a-z0-9][a-z0-9._-]*)==([^\s;]+)")
 
 
@@ -82,12 +95,39 @@ def git_diff(paths: list[str]) -> str:
                           cwd=ROOT, check=True, capture_output=True, text=True).stdout
 
 
-def main(argv: list[str], diff=git_diff) -> int:
-    if len(argv) != 2:
-        print(__doc__, file=sys.stderr)
-        return 2
+def run(command: list[str]) -> str:
+    # A fixed argument list, no shell.
+    return subprocess.run(command, cwd=ROOT, check=True, capture_output=True,  # nosec B603
+                          text=True).stdout
+
+
+def open_pr_commands(body: str, open_pr: bool) -> list[list[str]]:
+    """The git and gh commands that publish the lock change. `open_pr` is whether a
+    pull request from BRANCH is already open."""
+    name, email = BOT
+    commands = [
+        ["gh", "auth", "setup-git"],
+        ["git", "switch", "-C", BRANCH],
+        ["git", "add", "--", *lock_files()],
+        ["git", "-c", f"user.name={name}", "-c", f"user.email={email}", "commit", "-m", TITLE],
+        # The job's own branch, rebuilt from the default branch on every run.
+        ["git", "push", "--force", "origin", f"HEAD:refs/heads/{BRANCH}"],
+    ]
+    if open_pr:
+        commands.append(["gh", "pr", "edit", BRANCH, "--body-file", body])
+    else:
+        commands.append(["gh", "pr", "create", "--head", BRANCH, "--title", TITLE, "--body-file", body])
+    return commands
+
+
+def has_open_pr(runner=run) -> bool:
+    return runner(["gh", "pr", "list", "--head", BRANCH, "--state", "open",
+                   "--json", "number", "--jq", "length"]).strip() not in {"", "0"}
+
+
+def describe(body: str, diff=git_diff) -> int:
     text = diff(lock_files())
-    Path(argv[1]).write_text(pr_body(version_changes(text)))
+    Path(body).write_text(pr_body(version_changes(text)))
     changed = "true" if text.strip() else "false"
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
@@ -95,6 +135,22 @@ def main(argv: list[str], diff=git_diff) -> int:
             handle.write(f"changed={changed}\n")
     print(f"lock files changed: {changed}")
     return 0
+
+
+def open_pr(body: str, runner=run) -> int:
+    for command in open_pr_commands(body, has_open_pr(runner)):
+        runner(command)
+    print(f"pushed {BRANCH}")
+    return 0
+
+
+def main(argv: list[str], diff=git_diff, runner=run) -> int:
+    if len(argv) != 3 or argv[1] not in {"describe", "open-pr"}:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if argv[1] == "describe":
+        return describe(argv[2], diff)
+    return open_pr(argv[2], runner)
 
 
 if __name__ == "__main__":

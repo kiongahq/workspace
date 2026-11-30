@@ -86,25 +86,28 @@ def test_the_refresh_runs_the_documented_lock_command():
     command = load_script("lock_sdk_dependencies").COMMAND
     runs = [step.get("run", "") for step in steps()]
     assert command in runs, f"the job must run exactly `{command}`"
-    assert runs.index(command) < next(i for i, run in enumerate(runs) if "scripts/refresh_locks.py" in run)
+    describe = next(i for i, run in enumerate(runs) if "scripts/refresh_locks.py describe" in run)
+    assert runs.index(command) < describe
     assert any(re.fullmatch(r'pip install "uv==[0-9.]+"', run) for run in runs), "pin the uv version"
 
 
-def test_the_refresh_opens_a_pull_request_for_exactly_the_lock_files_and_never_from_a_pr():
-    opener = [step for step in steps() if step.get("uses", "").startswith("peter-evans/create-pull-request@")]
+def test_the_refresh_opens_a_pull_request_only_on_a_change_and_never_from_a_pr():
+    opener = [step for step in steps() if "scripts/refresh_locks.py open-pr" in step.get("run", "")]
     assert len(opener) == 1
     step = opener[0]
     assert step["if"] == "github.event_name != 'pull_request' && steps.diff.outputs.changed == 'true'"
-    assert set(step["with"]["add-paths"].split()) == set(refresh.lock_files())
     # GITHUB_TOKEN pull requests do not trigger CI, so the lock change would land untested.
-    assert step["with"]["token"] != "${{ secrets.GITHUB_TOKEN }}" and "secrets." in step["with"]["token"]
-    assert step["with"]["body-path"].endswith("/lock-refresh-body.md")
+    assert step["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_PLEASE_TOKEN }}"
+    assert 'if [ -z "$GH_TOKEN" ]' in step["run"], "a missing token must fail loudly"
+    assert "lock-refresh-body.md" in step["run"]
 
 
-def test_every_action_in_the_refresh_is_pinned_to_a_commit():
+def test_every_action_in_the_refresh_is_pinned_and_github_owned():
+    """The organisation allows GitHub-owned actions and a short list of others, pinned
+    by commit; a third-party pull-request action fails the run at startup."""
     for step in steps():
         if "uses" in step:
-            assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+            assert re.fullmatch(r"actions/[\w.-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
 
 
 DIFF = """\
@@ -146,16 +149,42 @@ def test_the_pull_request_body_is_a_table_per_file():
 
 
 @pytest.mark.parametrize("diff, changed", [(DIFF, "true"), ("", "false")])
-def test_main_reports_whether_the_locks_changed(tmp_path, monkeypatch, diff, changed):
+def test_describe_reports_whether_the_locks_changed(tmp_path, monkeypatch, diff, changed):
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     asked = []
     body = tmp_path / "body.md"
-    assert refresh.main(["x", str(body)], diff=lambda paths: asked.append(paths) or diff) == 0
+    assert refresh.main(["x", "describe", str(body)], diff=lambda paths: asked.append(paths) or diff) == 0
     assert output.read_text() == f"changed={changed}\n"
     assert asked == [refresh.lock_files()]
     assert body.read_text().startswith("Regenerated the image lock files")
 
 
-def test_main_prints_usage_without_a_body_path():
-    assert refresh.main(["x"]) == 2
+@pytest.mark.parametrize("listed, update", [("0\n", False), ("1\n", True)])
+def test_open_pr_commits_only_the_locks_and_opens_or_updates_one_pull_request(listed, update):
+    ran = []
+
+    def runner(command):
+        ran.append(command)
+        return listed if command[:3] == ["gh", "pr", "list"] else ""
+
+    assert refresh.main(["x", "open-pr", "/tmp/body.md"], runner=runner) == 0
+    assert ran[0] == ["gh", "pr", "list", "--head", "chore/refresh-image-locks", "--state", "open",
+                      "--json", "number", "--jq", "length"]
+    assert ["gh", "auth", "setup-git"] in ran
+    assert ["git", "add", "--", *refresh.lock_files()] in ran
+    commit = next(c for c in ran if "commit" in c)
+    assert commit[-2:] == ["-m", "build(deps): refresh the image lock files"] and "-a" not in commit
+    push = next(c for c in ran if c[:2] == ["git", "push"])
+    assert push[-1] == "HEAD:refs/heads/chore/refresh-image-locks", "only the job's own branch is replaced"
+    last = ran[-1]
+    if update:
+        assert last == ["gh", "pr", "edit", "chore/refresh-image-locks", "--body-file", "/tmp/body.md"]
+    else:
+        assert last[:3] == ["gh", "pr", "create"] and "--body-file" in last
+    assert ran.index(push) < len(ran) - 1, "push before the pull request is opened or edited"
+
+
+@pytest.mark.parametrize("argv", [["x"], ["x", "describe"], ["x", "publish", "body.md"]])
+def test_main_prints_usage_on_bad_arguments(argv):
+    assert refresh.main(argv) == 2

@@ -140,8 +140,9 @@ publishes, install nothing for the SDK outside the lock.
 - The three lock files are regenerated weekly by
   `.github/workflows/refresh-locks.yml`, which runs
   `python scripts/lock_sdk_dependencies.py` and opens one pull request,
-  `build(deps): refresh the image lock files`, listing each version that moved
-  (`scripts/refresh_locks.py`). The locks are resolved together, so Dependabot is
+  `build(deps): refresh the image lock files`, from the branch
+  `chore/refresh-image-locks`, listing each version that moved
+  (`scripts/refresh_locks.py`, with git and the gh CLI only). The locks are resolved together, so Dependabot is
   not pointed at them: it would bump one package in one file. The workflow uses
   `RELEASE_PLEASE_TOKEN`, because a pull request opened with `GITHUB_TOKEN` does
   not run CI. Run it by hand from the Actions tab.
