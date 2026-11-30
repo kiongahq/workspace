@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -98,10 +99,56 @@ def test_the_refresh_opens_a_pull_request_only_on_a_change_and_never_from_a_pr()
     assert step["if"] == ("github.event_name != 'pull_request' && steps.diff.outputs.changed == 'true' && "
                           "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"), (
         "the pull request is built from the checkout, so only a default-branch run may open it")
-    # GITHUB_TOKEN pull requests do not trigger CI, so the lock change would land untested.
-    assert step["env"]["GH_TOKEN"] == "${{ secrets.RELEASE_PLEASE_TOKEN }}"
-    assert 'if [ -z "$GH_TOKEN" ]' in step["run"], "a missing token must fail loudly"
     assert "lock-refresh-body.md" in step["run"]
+
+
+def test_the_refresh_uses_only_its_dedicated_token():
+    """The pull request is opened with LOCK_REFRESH_TOKEN, a fine-grained token for
+    this repository. GITHUB_TOKEN pull requests do not trigger CI, and the release
+    credential is not to be widened, so the workflow references no other secret."""
+    opener = next(step for step in steps() if "scripts/refresh_locks.py open-pr" in step.get("run", ""))
+    assert opener["env"] == {"GH_TOKEN": "${{ secrets.LOCK_REFRESH_TOKEN }}"}
+    text = WORKFLOW.read_text()
+    assert set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text)) == {"LOCK_REFRESH_TOKEN"}
+    assert "github.token" not in text and "GITHUB_TOKEN }}" not in text
+
+
+def run_open_pr_step(tmp_path, token: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
+    """Run the open-pr step's shell script with a stub `python` that records calls."""
+    step = next(step for step in steps() if "scripts/refresh_locks.py open-pr" in step.get("run", ""))
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    calls = tmp_path / "calls"
+    (stubs / "python").write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    (stubs / "python").chmod(0o755)
+    summary = tmp_path / "summary.md"
+    env = {"PATH": f"{stubs}:/usr/bin:/bin", "GH_TOKEN": token, "GITHUB_STEP_SUMMARY": str(summary),
+           "RUNNER_TEMP": str(tmp_path)}
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+    return result, calls, summary
+
+
+def test_without_the_token_the_refresh_stays_green_and_says_why(tmp_path):
+    result, calls, summary = run_open_pr_step(tmp_path, "")
+    assert result.returncode == 0, result.stderr
+    message = "LOCK_REFRESH_TOKEN is not set; lock changes detected but no PR opened"
+    assert f"::notice::{message}" in result.stdout
+    assert message in summary.read_text()
+    assert not calls.exists(), "no pull request may be attempted without the token"
+
+
+def test_with_the_token_the_refresh_opens_the_pull_request(tmp_path):
+    result, calls, _ = run_open_pr_step(tmp_path, "token-value")
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text() == f"scripts/refresh_locks.py open-pr {tmp_path}/lock-refresh-body.md\n"
+
+
+def test_the_pull_request_body_reaches_the_summary_whether_or_not_a_pr_is_opened():
+    shown = [i for i, step in enumerate(steps())
+             if step.get("run") == 'cat "$RUNNER_TEMP/lock-refresh-body.md" >> "$GITHUB_STEP_SUMMARY"']
+    assert len(shown) == 1 and "if" not in steps()[shown[0]], "the body is shown on every run"
+    opener = next(i for i, step in enumerate(steps()) if "open-pr" in step.get("run", ""))
+    assert shown[0] < opener
 
 
 def test_every_action_in_the_refresh_is_pinned_and_github_owned():

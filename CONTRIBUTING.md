@@ -143,9 +143,15 @@ publishes, install nothing for the SDK outside the lock.
   `build(deps): refresh the image lock files`, from the branch
   `chore/refresh-image-locks`, listing each version that moved
   (`scripts/refresh_locks.py`, with git and the gh CLI only). The locks are resolved together, so Dependabot is
-  not pointed at them: it would bump one package in one file. The workflow uses
-  `RELEASE_PLEASE_TOKEN`, because a pull request opened with `GITHUB_TOKEN` does
-  not run CI. Run it by hand from the Actions tab.
+  not pointed at them: it would bump one package in one file. Run it by hand from
+  the Actions tab.
+- The refresh opens its pull request with the repository secret
+  `LOCK_REFRESH_TOKEN`, which an organisation admin creates: a fine-grained token
+  with Contents and Pull requests write on `kiongahq/workspace` only. A pull request
+  opened with `GITHUB_TOKEN` would not run CI, so the workflow has no fallback to it
+  or to any other secret. Until the secret exists the job stays green, writes the
+  pull request body to its summary and prints
+  `LOCK_REFRESH_TOKEN is not set; lock changes detected but no PR opened`.
 - `tests/test_image_pins.py` parses every Dockerfile and fails on a base image
   without a digest and on any `pip install` that is neither `--require-hashes` from
   a hash-locked file nor `--no-index`. `tests/test_dependency_updates.py` fails if a
