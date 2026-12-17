@@ -7,7 +7,7 @@
 #     --build-context pipeline-runner=../pipeline-runner -t ...:dev .   # sibling checkouts
 #
 # ML library versions are pinned to the model server image (mlflow/Dockerfile
-# in kiongahq/deploy: mlflow 3.17.2, scikit-learn 1.7.0) so models trained in a
+# in kiongahq/deploy: mlflow 3.18.0, scikit-learn 1.7.0) so models trained in a
 # notebook load under `mlflow models serve` without training-serving skew.
 
 # Empty unless overridden with --build-context <name>=<dir>.
@@ -37,7 +37,7 @@ RUN pip install --no-cache-dir --require-hashes -r /tmp/image-requirements.txt \
  && pip install --no-index --no-deps \
     "jupyterlab>=4.2,<5" \
     "scikit-learn==1.7.0" \
-    "mlflow==3.17.2" \
+    "mlflow==3.18.0" \
     "pandas>=2.2" \
     "pyarrow>=16" \
     "boto3>=1.34" \

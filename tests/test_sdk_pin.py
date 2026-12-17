@@ -338,6 +338,15 @@ def test_the_image_lock_satisfies_every_package_the_dockerfile_names(environment
 
 
 @pytest.mark.parametrize("environment", IMAGE_ENVIRONMENTS, ids=lambda e: e["platform_machine"])
+def test_mlflow_packages_and_the_quickstart_match_the_image(environment):
+    pins = image_lock_pins(environment)
+    assert pins["mlflow"] == pins["mlflow-skinny"] == pins["mlflow-tracing"]
+    notebook = (ROOT / "jupyter" / "quickstart.ipynb").read_text()
+    for library in ("mlflow", "scikit-learn"):
+        assert f"`{library}=={pins[library]}`" in notebook
+
+
+@pytest.mark.parametrize("environment", IMAGE_ENVIRONMENTS, ids=lambda e: e["platform_machine"])
 def test_the_sdk_lock_and_the_image_lock_agree_on_every_shared_package(environment):
     image = image_lock_pins(environment)
     sdk = dict(re.findall(r"^([a-z0-9][a-z0-9._-]*)==([^\s;]+)", lock_text("jupyter"), re.M))
