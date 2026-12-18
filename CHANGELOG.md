@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.3](https://github.com/kiongahq/workspace/compare/v0.1.2...v0.1.3) (2026-12-18)
+
+
+### Fixes
+
+* **jupyter:** align MLflow and its companion packages on 3.18.0 ([3546bdf](https://github.com/kiongahq/workspace/commit/3546bdf1a03504a05407f8e5f90f4560f51c7bc5))
+* **jupyter:** align MLflow and its companion packages on 3.18.0 ([e52625f](https://github.com/kiongahq/workspace/commit/e52625f91741547fca3060c1205625307dddb457))
+
+
+### Build and dependencies
+
+* pin every image input by digest and keep the locks current ([#65](https://github.com/kiongahq/workspace/issues/65)) ([1946ea5](https://github.com/kiongahq/workspace/commit/1946ea58dbd548b4c111a35d0b2f1c577533b912))
+
 ## [0.1.2](https://github.com/kiongahq/workspace/compare/v0.1.1...v0.1.2) (2026-11-25)
 
 
